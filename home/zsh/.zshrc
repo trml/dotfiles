@@ -9,53 +9,21 @@ SAVEHIST=$HISTSIZE
 
 LOCATE_DB=$HOME/.locate.db
 
-setopt hist_ignore_dups hist_ignore_space inc_append_history
+setopt inc_append_history
 setopt extendedglob nomatch completealiases interactivecomments always_to_end
-setopt prompt_subst
-setopt globdots
+setopt prompt_subst globdots
+setopt hist_expire_dups_first hist_ignore_dups hist_ignore_all_dups hist_ignore_space hist_find_no_dups hist_save_no_dups
 unsetopt beep notify list_beep flow_control menu_complete
 bindkey -e
 typeset -A key
-bindkey -s " " " "
+bindkey -s " " " "						# replace nbsp (e.g. from alt-space) with space
+bindkey '^[[Z' reverse-menu-complete	# enable shift-tab for completion
+
 _comp_options+=(globdots)
 
 PROMPT='%F{cyan}%2~%F{red}$(git branch 2>/dev/null | rg "\*" | awk '\''{print " " $NF }'\'' | sed "s/)//g")%F{3}> %f'
 
 HISTORY_IGNORE="(ls|cd|pwd|exit|whoami|vim * +*|nvim * +*)"
-zshaddhistory()
-{
-  emulate -L zsh
-  [[ $1 != ${~HISTORY_IGNORE} ]]
-  local cmd="${1%%$'\n'}"
-  if [[ "$cmd" == $EDITOR\ * ]]; then
-    cmd="${cmd% +<->}"
-  fi
-  print -sr -- "$cmd"
-  return 1
-}
-
-str_abbrev() {
-    abbr="${1[1,$2]}.."              # abbreviate $1 to to $2 characters,
-    [ "$#abbr" -ge "$#1" ] && print "$1" || print "$abbr" # return abbreviated if shorter than original
-}
-
-if [ -n "$SSH_CLIENT" ] || [ -n "$SSH_TTY" ]; then
-    USERSTR=$(str_abbrev $USER 9)
-    HOSTSTR=$(str_abbrev $HOST 9)
-    PROMPT="%F{red}$USERSTR@$HOSTSTR $PROMPT"
-fi
-
-export SSH_AUTH_SOCK=
-#if [ -n "$DESKTOP_SESSION" ];then
-#export SSH_AUTH_SOCK=
-#fi
-
-if [[ "$XDG_CURRENT_DESKTOP" == *"GNOME" ]]; then
-    dconf write /org/gnome/desktop/input-sources/xkb-options "['caps:escape', 'nbsp:none']"
-    dconf write /org/gnome/desktop/interface/enable-animations "false"
-    dconf write /org/gnome/desktop/search-provider/disable-external "true"
-    dconf write /org/gnome/SessionManager/logout-prompt "false"
-fi
 
 export EDITOR=nvim
 export SUDO_EDITOR=$EDITOR
@@ -65,11 +33,53 @@ export TERM=xterm
 export LESS=Rx4
 export PATH=$PATH:~/.local/bin
 
+zshaddhistory()
+{
+	emulate -L zsh
+	[[ $1 != ${~HISTORY_IGNORE} ]]
+	local cmd="${1%%$'\n'}"
+	if [[ "$cmd" == $EDITOR\ * ]]; then
+		cmd="${cmd% +<->}"
+	fi
+	print -sr -- "$cmd"
+	return 1
+}
+
+str_abbrev() {
+	abbr="${1[1,$2]}.."              # abbreviate $1 to to $2 characters,
+	[ "$#abbr" -ge "$#1" ] && print "$1" || print "$abbr" # return abbreviated if shorter than original
+}
+
+if [ -n "$SSH_CLIENT" ] || [ -n "$SSH_TTY" ]; then
+	USERSTR=$(str_abbrev $USER 9)
+	HOSTSTR=$(str_abbrev $HOST 9)
+	PROMPT="%F{red}$USERSTR@$HOSTSTR $PROMPT"
+fi
+
+export SSH_AUTH_SOCK=
+#if [ -n "$DESKTOP_SESSION" ];then
+#export SSH_AUTH_SOCK=
+#fi
+
+if [[ "$XDG_CURRENT_DESKTOP" == *"GNOME" ]]; then
+	dconf write /org/gnome/desktop/input-sources/xkb-options "['caps:escape', 'nbsp:none']"
+	dconf write /org/gnome/desktop/interface/enable-animations "false"
+	dconf write /org/gnome/desktop/search-provider/disable-external "true"
+	dconf write /org/gnome/SessionManager/logout-prompt "false"
+fi
+
 function ztrim() { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$@" }
 
+function zstrrep() {
+  local from to
+  from=$(printf %s "$1" | sed 's/[][\.*^$/]/\\&/g')
+  to=$(printf %s "$2" | sed 's/[\&/]/\\&/g')
+  sed "s/$from/$to/g" "${@:3}"
+}
+
+alias reswap='sudo swapoff -a && sudo swapon -a'
 alias git='noglob git'
 alias viless='/usr/share/nvim/runtime/scripts/less.sh'
-alias reswap='sudo swapoff -a && sudo swapon -a'
 alias ls='ls -AF --color=auto'
 alias sudo='sudo '
 alias sourcesh="source $HOME/.zshrc"
@@ -102,11 +112,35 @@ function locate()
 	/usr/bin/locate --database=$LOCATE_DB $@
 }
 
-function showmb()
+function show_mb()
 {
-    ps -eo size,pid,user,command --sort -size | \
-    awk '{ printf("%13.2f ",$1/1024) } { for ( x=4 ; x<=NF ; x++ ) { printf("%s ",$x) } print "" }' |\
-    cut -d "" -f2 | cut -d "-" -f1
+	ps -eo size,pid,user,command --sort -size | \
+	awk '{ printf("%13.2f ",$1/1024) } { for ( x=4 ; x<=NF ; x++ ) { printf("%s ",$x) } print "" }' |\
+	cut -d "" -f2 | cut -d "-" -f1
+}
+
+function show_git_eol()
+{
+	# List all file extensions used in the repo along with file counts per EOL type (lf, crlf, ...), first in working tree (how the editor sees them), then in index (how git sees them)
+	typeset -A entry counts
+	while IFS=$'\t' read -r info filename; do
+		base=${filename:t}
+		if [[ $base == .* && ${base#.} != *.* ]]; then ext=dotfile; else ext=${${filename:e}:-none}; fi
+		eol_parts=(${=info})
+		eol_index=${eol_parts[1]#i/}; eol_work=${eol_parts[2]#w/}
+		entry[$ext]=$filename
+		(( counts[${ext}:w:${eol_work}]++ ))
+		(( counts[${ext}:i:${eol_index}]++ ))
+	done < <(git ls-files --eol)
+	for ext in ${(ko)entry}; do
+		sides=()
+		for side in w i; do
+			nums=()
+			for eol_cur in lf crlf mixed none -text; do nums+=${counts[${ext}:${side}:${eol_cur}]:-0}; done
+			sides+=$(printf 'lf:%-3d  crlf:%-3d  mix:%-2d  none:%d,%d' $nums)
+		done
+		printf '%-8s  %-37s  index: %-37s  %s\n' $ext $sides[1] $sides[2] $entry[$ext]
+	done
 }
 
 # enable completion
@@ -129,8 +163,8 @@ autoload -Uz zargs
 zle_highlight=('paste:none')
 
 function commandline-execute {
-    BUFFER="$@"
-    zle accept-line
+	BUFFER="$@"
+	zle accept-line
 }
 
 function relativepath {
@@ -143,86 +177,85 @@ function relativepath {
 		ref=(${ref[2,-1]})
 	done
 	echo $(repeat ${#ref} printf "../")${(j:/:)file}
-}
+	}
 
 ######### Search for and goto git repository #############
 function _print-git-repo-name-and-status {
-    DIR="$@"
-    [[ $(basename "$DIR") == ".git" ]] && DIR=$(dirname "$DIR")
-    cd $DIR
-    MOD=$(git status --untracked-files=no --ignore-submodules=all --short | cut -c1-3)
-    NUM=$(echo $MOD | rg . | wc -l)
-    if [ $NUM -eq 0 ]; then
-        if [ $(git log origin/$(git branch --show-current)..HEAD 2>&1 | wc -l) -gt 0 ]; then
-            ST=" (unpushed)"
-            ST="\e[0;33m$ST\e[0m"
-        else
-            ST=""
-        fi
-    elif [ $( echo $MOD | cut -c2-2 | grep "M" | wc -l) -gt 0 ]; then
-        ST=" (modified:$NUM)"
-        ST="\e[0;31m$ST\e[0m"
-    elif [ $( echo $MOD | grep "M  " | wc -l) -gt 0 ]; then
-        ST=" (staged:$NUM)"
-        ST="\e[0;32m$ST\e[0m"
-    else
-        ST=" (??:$NUM)"
-        ST="\e[0;31m$ST\e[0m"
-    fi
-    print "$DIR\t${DIR/$HOME/\~}$ST"
+	DIR="$@"
+	[[ $(basename "$DIR") == ".git" ]] && DIR=$(dirname "$DIR")
+	cd $DIR
+	MOD=$(git status --untracked-files=no --ignore-submodules=all --short | cut -c1-3)
+	NUM=$(echo $MOD | rg . | wc -l)
+	if [ $NUM -eq 0 ]; then
+		if [ $(git log origin/$(git branch --show-current)..HEAD 2>&1 | wc -l) -gt 0 ]; then
+			ST=" (unpushed)"
+			ST="\e[0;33m$ST\e[0m"
+		else
+			ST=""
+		fi
+	elif [ $( echo $MOD | cut -c2-2 | grep "M" | wc -l) -gt 0 ]; then
+		ST=" (modified:$NUM)"
+		ST="\e[0;31m$ST\e[0m"
+	elif [ $( echo $MOD | grep "M  " | wc -l) -gt 0 ]; then
+		ST=" (staged:$NUM)"
+		ST="\e[0;32m$ST\e[0m"
+	else
+		ST=" (??:$NUM)"
+		ST="\e[0;31m$ST\e[0m"
+	fi
+	print "$DIR\t${DIR/$HOME/\~}$ST"
 }
 function locate-git-repos {
-    zargs -P 32 -I {} -- $(locate --existing "/.git" | rg "/.git\$" | rg -v "/\..*/|/_|_bak/|.bak/") -- dirname {}
+	zargs -P 32 -I {} -- $(locate --existing "/.git" | rg "/.git\$" | rg -v "/\..*/|/_|_bak/|.bak/") -- dirname {}
 }
 function locate-git-repos-and-status {
-    zargs -P 32 -I {} -- $(locate --existing "/.git" | rg "/.git\$" | rg -v "/\..*/|/_|_bak/|.bak/") -- _print-git-repo-name-and-status {}
+	zargs -P 32 -I {} -- $(locate --existing "/.git" | rg "/.git\$" | rg -v "/\..*/|/_|_bak/|.bak/") -- _print-git-repo-name-and-status {}
 }
 function _goto-git-repo {
-    local REPORTTIME=-1
-    FILE=$(locate-git-repos-and-status | sort | tac | fzf --exact --no-sort --cycle --ansi --no-mouse --with-nth=2.. | cut -f1) && [ -d "$FILE" ] && commandline-execute "cd $FILE"
+	local REPORTTIME=-1
+	FILE=$(locate-git-repos-and-status | sort | tac | fzf --exact --no-sort --cycle --ansi --no-mouse --with-nth=2.. | cut -f1) && [ -d "$FILE" ] && commandline-execute "cd $FILE"
 }
 zle -N _goto-git-repo
 bindkey "^G" _goto-git-repo # goto git repo
 
 ####### Search-in-files -- search filenames and file contents, open accepted file in editor (at selected line) #######
-
 function _ls-files-git-with-status {
-    FILT="(^|/)\.?[^\.^/]+($|\.txt$)"
-    GITROOTDIR=$(git rev-parse --show-toplevel 2>/dev/null) && \
-	cd "$GITROOTDIR" && \
-    GITFILES=$(git ls-files "$GITROOTDIR" --exclude-standard | rg -Fxvf  <(git config --file .gitmodules --name-only --get-regexp path | cut -d '.' -f2-2) ) && \
-    GITFILES=$({ echo $GITFILES | rg -e $FILT ; echo $GITFILES | rg -ve $FILT}) && \
-	MODIFIED=$(git -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "\t.* " | sed -E 's@\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort | sort -t ')' -k 2 -u -r | sort -t ")" -k 1,1 ) && \
-    UNMODIFIED=$(rg -Fvxf <(echo $MODIFIED | awk '{print $NF}') <(echo $GITFILES) | sed 's/^/    /' | tac) && \
-    {echo $MODIFIED ; echo $UNMODIFIED} | rg . --color=never
-}
-function _ls-files-git {
-    _ls-files-git-with-status | awk -F ' ' '{print $NF}' | tr -d ' '
-}
+	FILT="(^|/)\.?[^\.^/]+($|\.txt$)"
+	GITROOTDIR=$(git rev-parse --show-toplevel 2>/dev/null) && \
+		cd "$GITROOTDIR" && \
+		GITFILES=$(git ls-files "$GITROOTDIR" --exclude-standard | rg -Fxvf  <(git config --file .gitmodules --name-only --get-regexp path | cut -d '.' -f2-2) ) && \
+		GITFILES=$({ echo $GITFILES | rg -e $FILT ; echo $GITFILES | rg -ve $FILT}) && \
+		MODIFIED=$(git -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "\t.* " | sed -E 's@\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort | sort -t ')' -k 2 -u -r | sort -t ")" -k 1,1 ) && \
+		UNMODIFIED=$(rg -Fvxf <(echo $MODIFIED | awk '{print $NF}') <(echo $GITFILES) | sed 's/^/    /' | tac) && \
+		{echo $MODIFIED ; echo $UNMODIFIED} | rg . --color=never
+		}
+	function _ls-files-git {
+		_ls-files-git-with-status | awk -F ' ' '{print $NF}' | tr -d ' '
+	}
 function _search-and-edit-file-git {
-    local REPORTTIME=-1
-    FILE=$(_ls-files-git-with-status | fzf --no-sort --exact --cycle | awk -F ':' '{print $NF}' | tr -d ' ') && \
-    [[ -n "$FILE" ]] && commandline-execute "$EDITOR $FILE"
-}
+	local REPORTTIME=-1
+	FILE=$(_ls-files-git-with-status | fzf --no-sort --exact --cycle | awk -F ':' '{print $NF}' | tr -d ' ') && \
+		[[ -n "$FILE" ]] && commandline-execute "$EDITOR $FILE"
+	}
 
 function _search-and-edit-line-git {
-    local REPORTTIME=-1
-    export TEMP=$(mktemp -u)
-    trap 'rm -f "$TEMP"; unset TEMP2' EXIT
+	local REPORTTIME=-1
+	export TEMP=$(mktemp -u)
+	trap 'rm -f "$TEMP"; unset TEMP2' EXIT
 	PREVIEW='FILE='$DIR'/$(echo {1} | awk '\''{print $NF}'\''); [ -z {2} ] && LINE=0 || LINE={2}; '
 	command -v bat > /dev/null && PREVIEW=$PREVIEW' bat --color=always $FILE --highlight-line $LINE' || PREVIEW=$PREVIEW' less $FILE'
 
 	RG_CMD='rg -F --color=always --colors \"match:none\" --smart-case --field-match-separator :\"\\\0\"'
 	RG_DELIM=':\x00'
-    DIR=$(git rev-parse --show-toplevel 2>/dev/null)
-    if [ -z "$DIR" ]; then
+	DIR=$(git rev-parse --show-toplevel 2>/dev/null)
+	if [ -z "$DIR" ]; then
 		DIR=$PWD
-        #GET_FILES_IN_DIR='Q=%q; locate --existing --database=\$LOCATE_DB \"\$PWD/*\$Q*\" | rg -v \"/[\\.|_]\" | while IFS= read -r line; do [[ -f \"\$line\" && ! -x \"\$line\" ]] && echo \"\$line\"; done'
-        GET_FILES_IN_DIR=$CD_CMD'; Q=$rg_pat; fd -t f -i \"\$Q\" | '$RG_CMD' \"\$Q\"'
-    else
-        export TEMP2=$(_ls-files-git-with-status)
-        GET_FILES_IN_DIR='echo \$TEMP2 | '$RG_CMD' $rg_pat '
-    fi
+		#GET_FILES_IN_DIR='Q=%q; locate --existing --database=\$LOCATE_DB \"\$PWD/*\$Q*\" | rg -v \"/[\\.|_]\" | while IFS= read -r line; do [[ -f \"\$line\" && ! -x \"\$line\" ]] && echo \"\$line\"; done'
+		GET_FILES_IN_DIR=$CD_CMD'; Q=$rg_pat; fd -t f -i \"\$Q\" | '$RG_CMD' \"\$Q\"'
+	else
+		export TEMP2=$(_ls-files-git-with-status)
+		GET_FILES_IN_DIR='echo \$TEMP2 | '$RG_CMD' $rg_pat '
+	fi
 
 	#fd_pat = $(echo $fd_pat | sed "s/ /|/g")
 	if [[ $BUFFER == "cd"* ]]; then
@@ -257,10 +290,9 @@ function _search-and-edit-line-git {
 			fi
 		fi
 		echo "+search:$fzf_pat"'
-
 		TR_RESIZE='if (( FZF_LINES > 18 && (FZF_COLUMNS < 5*FZF_LINES || FZF_COLUMNS <= 150) )); then; echo "change-preview-window:up,50%,border-bottom"
-		elif (( FZF_COLUMNS > 150 )); then; echo "change-preview-window:right,50%,border-left";
-		else echo "+change-preview-window:hidden"; fi'
+	elif (( FZF_COLUMNS > 150 )); then; echo "change-preview-window:right,50%,border-left";
+	else echo "+change-preview-window:hidden"; fi'
 
 		FR=$(fzf --ansi --exact --smart-case --cycle --no-sort --no-mouse \
 			--color "hl:-1:underline:bold,hl+:-1:underline:reverse" \
@@ -293,27 +325,27 @@ bindkey "^F" _search-and-edit-line-git # search-in-files
 
 ############## Reverse history search ################
 function _reverse-history-search {
-    local REPORTTIME=-1
-    LINE=$(fc -lnr 0 | fzf --exact --no-sort --bind=ctrl-e:accept) && \
-        zle kill-whole-line && zle -U $LINE
-}
+	local REPORTTIME=-1
+	LINE=$(fc -lnr 0 | fzf --exact --no-sort --bind=ctrl-e:accept) && \
+		zle kill-whole-line && zle -U $LINE
+	}
 zle -N _reverse-history-search
 bindkey "^R" _reverse-history-search # Ctrl-R reverse history search
 
 ###### replicate bash behaviour for IGNOREEOF on ctrl-d #########
 setopt ignore_eof
 function _bash-ctrl-d() {
-    if [[ $CURSOR == 0 && -z $BUFFER ]]
-    then
-        [[ -z $IGNOREEOF || $IGNOREEOF == 0 ]] && exit
-        if [[ "$LASTWIDGET" == "_bash-ctrl-d" ]]
-        then
-            (( --__BASH_IGNORE_EOF <= 0 )) && exit
-        else
-            echo "Press ctrl-d again to exit... (IGNOREEOF:$IGNOREEOF)"
-            (( __BASH_IGNORE_EOF = IGNOREEOF ))
-        fi
-    fi
+	if [[ $CURSOR == 0 && -z $BUFFER ]]
+	then
+		[[ -z $IGNOREEOF || $IGNOREEOF == 0 ]] && exit
+		if [[ "$LASTWIDGET" == "_bash-ctrl-d" ]]
+		then
+			(( --__BASH_IGNORE_EOF <= 0 )) && exit
+		else
+			echo "Press ctrl-d again to exit... (IGNOREEOF:$IGNOREEOF)"
+			(( __BASH_IGNORE_EOF = IGNOREEOF ))
+		fi
+	fi
 }
 zle -N _bash-ctrl-d
 bindkey "^D" _bash-ctrl-d
