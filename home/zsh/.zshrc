@@ -21,7 +21,11 @@ bindkey '^[[Z' reverse-menu-complete	# enable shift-tab for completion
 
 _comp_options+=(globdots)
 
-PROMPT='%F{cyan}%2~%F{red}$(git branch 2>/dev/null | rg "\*" | awk '\''{print " " $NF }'\'' | sed "s/)//g")%F{3}> %f'
+autoload -Uz vcs_info
+zstyle ':vcs_info:*' enable git
+zstyle ':vcs_info:git:*' formats ' %b'
+precmd() { vcs_info }
+PROMPT='%F{cyan}%2~%F{red}${vcs_info_msg_0_}%F{3}> %f'
 
 HISTORY_IGNORE="(ls|cd|pwd|exit|whoami|vim * +*|nvim * +*)"
 
@@ -31,32 +35,35 @@ export VISUAL=$EDITOR
 export REPORTTIME=1
 export TERM=xterm
 export LESS=Rx4
+typeset -U path PATH
 export PATH=$PATH:~/.local/bin
 
 zshaddhistory()
 {
 	emulate -L zsh
-	[[ $1 != ${~HISTORY_IGNORE} ]]
 	local cmd="${1%%$'\n'}"
 	if [[ "$cmd" == $EDITOR\ * ]]; then
 		cmd="${cmd% +<->}"
 	fi
-	print -sr -- "$cmd"
+	[[ $cmd != ${~HISTORY_IGNORE} ]] && print -sr -- "$cmd"
 	return 1
 }
 
 str_abbrev() {
 	abbr="${1[1,$2]}.."              # abbreviate $1 to to $2 characters,
-	[ "$#abbr" -ge "$#1" ] && print "$1" || print "$abbr" # return abbreviated if shorter than original
+	if [ "$#abbr" -ge "$#1" ]; then
+		print "$1"
+	else
+		print "$abbr" # return abbreviated if shorter than original
+	fi
 }
 
 if [ -n "$SSH_CLIENT" ] || [ -n "$SSH_TTY" ]; then
-	USERSTR=$(str_abbrev $USER 9)
-	HOSTSTR=$(str_abbrev $HOST 9)
+	USERSTR=$(str_abbrev "$USER" 9)
+	HOSTSTR=$(str_abbrev "$HOST" 9)
 	PROMPT="%F{red}$USERSTR@$HOSTSTR $PROMPT"
 fi
 
-export SSH_AUTH_SOCK=
 #if [ -n "$DESKTOP_SESSION" ];then
 #export SSH_AUTH_SOCK=
 #fi
@@ -101,7 +108,7 @@ function updatedb()
 function pacfiles()
 {
 	if (( $# > 0 )); then
-		pacman -Qlq $@ | grep -v '/$' | xargs -r du -h | sort -h
+		pacman -Qlq "$@" | grep -v '/$' | xargs -r du -h | sort -h
 	else
 		echo "error: specify at least one package"
 		return 1
@@ -109,14 +116,13 @@ function pacfiles()
 }
 function locate()
 {
-	/usr/bin/locate --database=$LOCATE_DB $@
+	/usr/bin/locate --database=$LOCATE_DB "$@"
 }
 
 function show_mb()
 {
 	ps -eo size,pid,user,command --sort -size | \
-	awk '{ printf("%13.2f ",$1/1024) } { for ( x=4 ; x<=NF ; x++ ) { printf("%s ",$x) } print "" }' |\
-	cut -d "" -f2 | cut -d "-" -f1
+	awk '{ printf("%13.2f ",$1/1024) } { for ( x=4 ; x<=NF ; x++ ) { printf("%s ",$x) } print "" }' | cut -d "-" -f1
 }
 
 function show_git_eol()
@@ -172,12 +178,12 @@ function relativepath {
 	[[ "$#"  == "2" ]] && ref="${2:a}" || ref="${PWD:a}"
 	file=(${(@s:/:)file})
 	ref=(${(@s:/:)ref})
-	while [[ $file && $ref && ${file[1]} == ${ref[1]} ]]; do
+	while [[ "$file" && "$ref" && ${file[1]} == ${ref[1]} ]]; do
 		file=(${file[2,-1]})
 		ref=(${ref[2,-1]})
 	done
 	echo $(repeat ${#ref} printf "../")${(j:/:)file}
-	}
+}
 
 ######### Search for and goto git repository #############
 function _print-git-repo-name-and-status {
@@ -213,7 +219,7 @@ function locate-git-repos-and-status {
 }
 function _goto-git-repo {
 	local REPORTTIME=-1
-	FILE=$(locate-git-repos-and-status | sort | tac | fzf --exact --no-sort --cycle --ansi --no-mouse --with-nth=2.. | cut -f1) && [ -d "$FILE" ] && commandline-execute "cd $FILE"
+	FILE=$(locate-git-repos-and-status | sort -r | fzf --exact --no-sort --cycle --ansi --no-mouse --with-nth=2.. | cut -f1) && [ -d "$FILE" ] && commandline-execute "cd $FILE"
 }
 zle -N _goto-git-repo
 bindkey "^G" _goto-git-repo # goto git repo
@@ -223,101 +229,80 @@ function _ls-files-git-with-status {
 	FILT="(^|/)\.?[^\.^/]+($|\.txt$)"
 	GITROOTDIR=$(git rev-parse --show-toplevel 2>/dev/null) && \
 		cd "$GITROOTDIR" && \
-		GITFILES=$(git ls-files "$GITROOTDIR" --exclude-standard | rg -Fxvf  <(git config --file .gitmodules --name-only --get-regexp path | cut -d '.' -f2-2) ) && \
+		GITFILES=$(git ls-files "$GITROOTDIR" --exclude-standard | rg -Fxvf  <(git config --file .gitmodules --name-only --get-regexp path | awk '{print $2}' ) ) && \
 		GITFILES=$({ echo $GITFILES | rg -e $FILT ; echo $GITFILES | rg -ve $FILT}) && \
 		MODIFIED=$(git -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "\t.* " | sed -E 's@\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort | sort -t ')' -k 2 -u -r | sort -t ")" -k 1,1 ) && \
 		UNMODIFIED=$(rg -Fvxf <(echo $MODIFIED | awk '{print $NF}') <(echo $GITFILES) | sed 's/^/    /' | tac) && \
 		{echo $MODIFIED ; echo $UNMODIFIED} | rg . --color=never
-		}
-	function _ls-files-git {
-		_ls-files-git-with-status | awk -F ' ' '{print $NF}' | tr -d ' '
-	}
+}
+function _ls-files-git {
+	_ls-files-git-with-status | awk -F ' ' '{print $NF}' | tr -d ' '
+}
 function _search-and-edit-file-git {
 	local REPORTTIME=-1
 	FILE=$(_ls-files-git-with-status | fzf --no-sort --exact --cycle | awk -F ':' '{print $NF}' | tr -d ' ') && \
 		[[ -n "$FILE" ]] && commandline-execute "$EDITOR $FILE"
-	}
+}
 
 function _search-and-edit-line-git {
 	local REPORTTIME=-1
-	export TEMP=$(mktemp -u)
-	trap 'rm -f "$TEMP"; unset TEMP2' EXIT
-	PREVIEW='FILE='$DIR'/$(echo {1} | awk '\''{print $NF}'\''); [ -z {2} ] && LINE=0 || LINE={2}; '
-	command -v bat > /dev/null && PREVIEW=$PREVIEW' bat --color=always $FILE --highlight-line $LINE' || PREVIEW=$PREVIEW' less $FILE'
-
-	RG_CMD='rg -F --color=always --colors \"match:none\" --smart-case --field-match-separator :\"\\\0\"'
-	RG_DELIM=':\x00'
-	DIR=$(git rev-parse --show-toplevel 2>/dev/null)
-	if [ -z "$DIR" ]; then
-		DIR=$PWD
-		#GET_FILES_IN_DIR='Q=%q; locate --existing --database=\$LOCATE_DB \"\$PWD/*\$Q*\" | rg -v \"/[\\.|_]\" | while IFS= read -r line; do [[ -f \"\$line\" && ! -x \"\$line\" ]] && echo \"\$line\"; done'
-		GET_FILES_IN_DIR=$CD_CMD'; Q=$rg_pat; fd -t f -i \"\$Q\" | '$RG_CMD' \"\$Q\"'
-	else
-		export TEMP2=$(_ls-files-git-with-status)
-		GET_FILES_IN_DIR='echo \$TEMP2 | '$RG_CMD' $rg_pat '
-	fi
-
-	#fd_pat = $(echo $fd_pat | sed "s/ /|/g")
+	local -a out
+	local CMD KEY FILE LINE DIR
 	if [[ $BUFFER == "cd"* ]]; then
-		CMD="cd"
+		CMD=cd
 		DIR=$PWD
-		TR_CHANGE='fd_pat={q:1..}
-		printf "+reload:sleep 0.01;"
-		[ -z \"{q:1}\" ] && printf "+reload:sleep 0.01; fd -t d -i %q" "$fd_pat" || echo "+reload:sleep 0.01; fd -t d"
-		echo "+search:"'
-		FR=$(fzf --ansi --exact --smart-case --cycle --no-sort --no-mouse \
+		local FILES_CMD='fd -t d -i "$q"'
+		out=("${(@f)$(fzf --ansi --exact --smart-case --cycle --no-sort --no-mouse \
 			--with-shell 'zsh -c' \
-			--expect=ctrl-e,enter \
-			--bind 'start,change:transform:'$TR_CHANGE
-		)
-		KEY=$(echo $FR | awk 'NR==1{print $1}' | tr -d " ")
-		FILE=$(echo $FR | awk 'NR==2{print $0}' | tr -d " ")
+			--bind "start,change:reload:sleep 0.05; q={q}; $FILES_CMD || true" \
+			--expect=ctrl-e,enter)}")
+		KEY=${out[1]}
+		FILE=${out[2]}
 		LINE=
 	else
+		local RG_CMD='rg -F --color=always --colors "match:none" --smart-case --field-match-separator :"\0"'
 		CMD=$EDITOR
-		TR_CHANGE='rg_pat={q:1}      # The first word is passed to ripgrep
-		fzf_pat={q}   # The rest are passed to fzf
-		[[ -n "$fzf_pat" && "$fzf_pat" == "$rg_pat" ]] && fzf_pat=${(q)fzf_pat}
-		rg_pat=${(q)rg_pat}
-		if ! [[ -r "$TEMP" ]] || [[ "$rg_pat" != $(cat "$TEMP") ]]; then
-			echo "$rg_pat" > "$TEMP"
-			if [ -n "$fzf_pat" ]; then
-				echo "+reload:sleep 0.050; { '$GET_FILES_IN_DIR' ; cd '$DIR'; '$RG_CMD' --column --line-number --no-heading --sort-files $rg_pat } || true;"
-			elif [ -n "$(git rev-parse --show-toplevel 2>/dev/null)" ]; then
-				echo "+reload:sleep 0.010; { '$GET_FILES_IN_DIR' } || true;"
-			else
-				echo "+reload:sleep 0.010; echo \":not a git repo: \"$PWD ;"
-			fi
+		DIR=$(git rev-parse --show-toplevel 2>/dev/null)
+		if [[ -z $DIR ]]; then
+			DIR=$PWD
+			local FILES_CMD='fd -t f -i "$q" | '$RG_CMD' "$q"'
+		else
+			export GITFILES=$(_ls-files-git-with-status)
+			local FILES_CMD='echo $GITFILES | '$RG_CMD' "$q"'
 		fi
-		echo "+search:$fzf_pat"'
-		TR_RESIZE='if (( FZF_LINES > 18 && (FZF_COLUMNS < 5*FZF_LINES || FZF_COLUMNS <= 150) )); then; echo "change-preview-window:up,50%,border-bottom"
+		local SEARCH_CMD='cd '"$DIR"'; [[ -n "$q" ]] && '$RG_CMD' --column --line-number --no-heading --sort-files -- "$q"'
+		local RELOAD="sleep 0.05; q={q}; { $FILES_CMD; $SEARCH_CMD } || true"
+		local PREVIEW='FILE='$DIR'/$(echo {1} | awk '\''{print $NF}'\''); [ -z {2} ] && LINE=0 || LINE={2}; '
+		command -v bat > /dev/null && PREVIEW=$PREVIEW' bat --color=always $FILE --highlight-line $LINE' || PREVIEW=$PREVIEW' less $FILE'
+		local TR_RESIZE='if (( FZF_LINES > 18 && (FZF_COLUMNS < 5*FZF_LINES || FZF_COLUMNS <= 150) )); then; echo "change-preview-window:up,50%,border-bottom"
 	elif (( FZF_COLUMNS > 150 )); then; echo "change-preview-window:right,50%,border-left";
 	else echo "+change-preview-window:hidden"; fi'
-
-		FR=$(fzf --ansi --exact --smart-case --cycle --no-sort --no-mouse \
+		out=("${(@f)$(fzf --ansi --exact --smart-case --cycle --no-sort --no-mouse \
 			--color "hl:-1:underline:bold,hl+:-1:underline:reverse" \
 			--with-shell 'zsh -c' \
-			--preview $PREVIEW \
+			--preview "$PREVIEW" \
 			--preview-window 'hidden,+{2}+3/3,~3' \
-			--bind 'start,change:transform:'$TR_CHANGE \
-			--bind 'focus,resize:transform:'$TR_RESIZE \
+			--bind "start,change:reload:$RELOAD" \
+			--bind 'focus,resize:transform:'"$TR_RESIZE" \
 			--nth '-1' \
 			--expect=ctrl-e,enter \
-			--delimiter $RG_DELIM \
-		)
-		KEY=$(echo $FR | awk 'NR==1{print $1}' | tr -d " ")
-		FILE=$(echo $FR | awk 'NR==2{print $0}' | awk -F $RG_DELIM '{print $1}' | awk '{print $NF}' | tr -d " ")
-		LINE=$(echo $FR | awk 'NR==2{print $0}' | awk -F $RG_DELIM '{print $2}' | tr -d " ")
+			--delimiter ':\x00' \
+			--accept-nth $'{1}\t{2}')}")
+		KEY=${out[1]}
+		local -a hit; hit=("${(@ps:\t:)out[2]}")
+		FILE=${${hit[1]}##* }
+		LINE=${hit[2]}
+		unset GITFILES
 	fi
-	[ -z $FILE ] && return
-	FILE=$(relativepath $DIR/$FILE)
-	if [[ $KEY != "enter" ]]; then
-		zle kill-whole-line && zle -U $FILE
+
+	[[ -z $FILE ]] && return
+	FILE=$(relativepath "$DIR/$FILE")
+	if [[ $KEY != enter ]]; then
+		zle kill-whole-line && zle -U "$FILE"
 	else
 		print -s "$CMD $FILE"
-		[ ! -z $LINE ] && LINE="+"$LINE
+		[[ -n $LINE ]] && LINE="+$LINE"
 		$CMD $FILE $LINE
-		#commandline-execute "$CMD $FILE +$LINE"
 	fi
 }
 zle -N _search-and-edit-line-git
@@ -364,10 +349,13 @@ function _zsh-background-init-fork {
 
 ZCACHE_LAST_BG_INIT=$ZSH/last_bg_init
 [ -f "$ZCACHE_LAST_BG_INIT" ] && LAST_BG_INIT=$(<$ZCACHE_LAST_BG_INIT)
-if [ -z "$LAST_BG_INIT" -o $(( $(date +%s) > "$LAST_BG_INIT"+3600 )) -eq 1 ]; then
+if [[ -z "$LAST_BG_INIT" || $(date +%s) -gt $(( ${LAST_BG_INIT:-0}+3600 )) ]]; then
     echo $(date +%s) > $ZCACHE_LAST_BG_INIT
     _zsh-background-init-fork > /dev/null 2>&1
 fi
 
 # activate python venv if exists
 [[ -f ~/.venv/bin/activate ]] && source ~/.venv/bin/activate
+
+# if mojo is installed
+export LD_LIBRARY_PATH=$HOME/.local/lib/mojo${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
