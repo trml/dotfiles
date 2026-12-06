@@ -9,10 +9,8 @@ SAVEHIST=$HISTSIZE
 
 LOCATE_DB=$HOME/.locate.db
 
-setopt inc_append_history
-setopt extendedglob nomatch completealiases interactivecomments always_to_end
-setopt prompt_subst globdots
-setopt hist_expire_dups_first hist_ignore_dups hist_ignore_all_dups hist_ignore_space hist_find_no_dups hist_save_no_dups
+setopt extendedglob nomatch completealiases interactivecomments always_to_end prompt_subst globdots
+setopt extended_history inc_append_history hist_expire_dups_first hist_ignore_dups hist_ignore_all_dups hist_find_no_dups hist_ignore_space hist_save_no_dups hist_reduce_blanks
 unsetopt beep notify list_beep flow_control menu_complete
 bindkey -e
 typeset -A key
@@ -121,8 +119,8 @@ function locate()
 
 function show_mb()
 {
-	ps -eo size,pid,user,command --sort -size | \
-	awk '{ printf("%13.2f ",$1/1024) } { for ( x=4 ; x<=NF ; x++ ) { printf("%s ",$x) } print "" }' | cut -d "-" -f1
+	ps -eo size,pid,user,command --sort=-size | \
+		awk '{ printf "%8.1f MB  %s %s %s", $1/1024, $2, $3, substr($0, index($0,$4)) }'
 }
 
 function show_git_eol()
@@ -187,57 +185,56 @@ function relativepath {
 
 ######### Search for and goto git repository #############
 function _print-git-repo-name-and-status {
-	DIR="$@"
+	local REPORTTIME=-1
+	local DIR="$@"
 	[[ $(basename "$DIR") == ".git" ]] && DIR=$(dirname "$DIR")
-	cd $DIR
-	MOD=$(git status --untracked-files=no --ignore-submodules=all --short | cut -c1-3)
-	NUM=$(echo $MOD | rg . | wc -l)
+	local MOD=$(git -C "$DIR" status --porcelain --untracked-files=no --ignore-submodules=all)
+	local NUM=$(echo $MOD | rg . | wc -l)
+	local ST=""
 	if [ $NUM -eq 0 ]; then
-		if [ $(git log origin/$(git branch --show-current)..HEAD 2>&1 | wc -l) -gt 0 ]; then
+		if [ $(git -C "$DIR" log --oneline origin/$(git -C "$DIR" branch --show-current)..HEAD 2>&1 | wc -l) -gt 0 ]; then
 			ST=" (unpushed)"
 			ST="\e[0;33m$ST\e[0m"
-		else
-			ST=""
 		fi
-	elif [ $( echo $MOD | cut -c2-2 | grep "M" | wc -l) -gt 0 ]; then
+	elif [[ -n $(echo "$MOD" | rg ".M") ]]; then
 		ST=" (modified:$NUM)"
 		ST="\e[0;31m$ST\e[0m"
-	elif [ $( echo $MOD | grep "M  " | wc -l) -gt 0 ]; then
+	elif [[ -n $(echo "$MOD" | rg "^M ") ]]; then
 		ST=" (staged:$NUM)"
 		ST="\e[0;32m$ST\e[0m"
 	else
 		ST=" (??:$NUM)"
 		ST="\e[0;31m$ST\e[0m"
 	fi
-	print "$DIR\t${DIR/$HOME/\~}$ST"
+	print "${DIR/$HOME/\~}$ST"
 }
+
 function locate-git-repos {
 	zargs -P 32 -I {} -- $(locate --existing "/.git" | rg "/.git\$" | rg -v "/\..*/|/_|_bak/|.bak/") -- dirname {}
 }
 function locate-git-repos-and-status {
-	zargs -P 32 -I {} -- $(locate --existing "/.git" | rg "/.git\$" | rg -v "/\..*/|/_|_bak/|.bak/") -- _print-git-repo-name-and-status {}
+	zargs -P 32 -I {} -- $(locate-git-repos) -- _print-git-repo-name-and-status {}
 }
 function _goto-git-repo {
-	local REPORTTIME=-1
-	FILE=$(locate-git-repos-and-status | sort -r | fzf --exact --no-sort --cycle --ansi --no-mouse --with-nth=2.. | cut -f1) && [ -d "$FILE" ] && commandline-execute "cd $FILE"
+	local REPORTTIME=-1 FILE
+	FILE=$(locate-git-repos-and-status | sort -r | fzf --exact --no-sort --cycle --ansi --no-mouse --accept-nth 1 | sed "s@^~@$HOME@") && [ -d "$FILE" ] && commandline-execute "cd ${(q)FILE}"
 }
 zle -N _goto-git-repo
 bindkey "^G" _goto-git-repo # goto git repo
 
 ####### Search-in-files -- search filenames and file contents, open accepted file in editor (at selected line) #######
 function _ls-files-git-with-status {
+	GITROOTDIR=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
 	FILT="(^|/)\.?[^\.^/]+($|\.txt$)"
-	GITROOTDIR=$(git rev-parse --show-toplevel 2>/dev/null) && \
-		cd "$GITROOTDIR" && \
-		GITFILES=$(git ls-files "$GITROOTDIR" --exclude-standard | rg -Fxvf  <(git config --file .gitmodules --name-only --get-regexp path | awk '{print $2}' ) ) && \
-		GITFILES=$({ echo $GITFILES | rg -e $FILT ; echo $GITFILES | rg -ve $FILT}) && \
-		MODIFIED=$(git -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "\t.* " | sed -E 's@\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort | sort -t ')' -k 2 -u -r | sort -t ")" -k 1,1 ) && \
-		UNMODIFIED=$(rg -Fvxf <(echo $MODIFIED | awk '{print $NF}') <(echo $GITFILES) | sed 's/^/    /' | tac) && \
-		{echo $MODIFIED ; echo $UNMODIFIED} | rg . --color=never
+	SUBS=$(git -C "$GITROOTDIR" config --file .gitmodules --name-only --get-regexp path 2>/dev/null | awk '{print $2}')
+	GITFILES=$(git -C "$GITROOTDIR" ls-files --exclude-standard)
+	[[ -n $SUBS ]] && GITFILES=$(echo "$GITFILES" | rg -Fxvf  <(print -l -- $SUBS))
+	GITFILES=$({ echo $GITFILES | rg -e $FILT ; echo $GITFILES | rg -ve $FILT})
+	git -C "$GITROOTDIR" -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "^\t.*:" | sed -E 's@^\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort -t ")" -k 1,1 | awk '!seen[$NF]++'
+	UNMODIFIED=$(rg -Fvxf <(echo $MODIFIED | awk '{print $NF}') <(echo $GITFILES) | sed 's/^/    /' | tac)
+	[[ -n $UNMODIFIED ]] && echo "$UNMODIFIED"
 }
-function _ls-files-git {
-	_ls-files-git-with-status | awk -F ' ' '{print $NF}' | tr -d ' '
-}
+
 function _search-and-edit-file-git {
 	local REPORTTIME=-1
 	FILE=$(_ls-files-git-with-status | fzf --no-sort --exact --cycle | awk -F ':' '{print $NF}' | tr -d ' ') && \
