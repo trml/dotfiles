@@ -237,26 +237,27 @@ function relativepath {
 		file=(${file[2,-1]})
 		ref=(${ref[2,-1]})
 	done
-	echo $(repeat ${#ref} printf "../")${(j:/:)file}
-	}
+	echo $(repeat $#ref printf "../")${(j:/:)file}
+}
 
 ######### Search for and goto git repository #############
 function _print-git-repo-name-and-status {
 	local REPORTTIME=-1
 	local DIR="$@"
 	[[ "${DIR:t}" == ".git" ]] && DIR="${DIR:h}"
-	local MOD=$(git -C "$DIR" status --porcelain --untracked-files=no --ignore-submodules=all)
-	local NUM=${#${(f)MOD}}
+	local MOD=$(git --no-pager -C "$DIR" status --porcelain --untracked-files=no --ignore-submodules 2>/dev/null)
+	MOD=(${(f)MOD})
+	local NUM=$#MOD
 	local ST=""
 	if [ $NUM -eq 0 ]; then
-		if [ $(git -C "$DIR" log --oneline origin/$(git -C "$DIR" branch --show-current)..HEAD 2>&1 | wc -l) -gt 0 ]; then
+		if git --no-pager -C "$DIR" log @{u}..HEAD --oneline 2>&1 | rg -q .; then
 			ST=" (unpushed)"
 			ST="\e[0;33m$ST\e[0m"
 		fi
-	elif [[ -n $(echo "$MOD" | rg "^.M") ]]; then
+	elif [[ -n ${(M)MOD:#?M*} ]]; then
 		ST=" (modified:$NUM)"
 		ST="\e[0;31m$ST\e[0m"
-	elif [[ -n $(echo "$MOD" | rg "^M ") ]]; then
+	elif [[ -n ${(M)MOD:#M *} ]]; then
 		ST=" (staged:$NUM)"
 		ST="\e[0;32m$ST\e[0m"
 	else
@@ -267,7 +268,7 @@ function _print-git-repo-name-and-status {
 }
 
 function locate-git-repos {
-	zargs -P 32 -I {} -- $(locate --existing "/.git" | rg "/.git\$" | rg -v "/\..*/|/_|_bak/|.bak/") -- dirname {}
+	locate --existing "/.git" | rg "/.git\$" | rg -v "/\..*/|/_|_bak/|.bak/" | sed 's@/.git@@g'
 }
 function locate-git-repos-and-status {
 	zargs -P 32 -I {} -- $(locate-git-repos) -- _print-git-repo-name-and-status {}
@@ -434,6 +435,7 @@ if [[ -d $HOME/.nvm ]]; then
 		\. "$NVM_DIR/nvm.sh" --no-use
 		nvm "$@"
 	}
+
 	[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
 fi
 
@@ -468,4 +470,5 @@ fi
 if [[ -f $HOME/.zshrc_local ]]; then
 	source $HOME/.zshrc_local
 fi
+
 #zprof
