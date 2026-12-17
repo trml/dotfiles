@@ -137,7 +137,7 @@ function show_git_eol()
 		entry[$ext]=$filename
 		(( counts[${ext}:w:${eol_work}]++ ))
 		(( counts[${ext}:i:${eol_index}]++ ))
-	done < <(git ls-files --eol)
+	done < <(git --no-pager ls-files --eol)
 	for ext in ${(ko)entry}; do
 		sides=()
 		for side in w i; do
@@ -283,13 +283,13 @@ bindkey "^G" _goto-git-repo # goto git repo
 ####### Search-in-files -- search filenames and file contents, open accepted file in editor (at selected line) #######
 function _ls-files-git-with-status {
 	local GITROOTDIR FILT SUBS GITFILES MODIFIED UNMODIFIED
-	GITROOTDIR=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
+	GITROOTDIR=$(git --no-pager rev-parse --show-toplevel 2>/dev/null) || return 1
 	FILT="(^|/)\.?[^\.^/]+($|\.txt$)"
-	SUBS=$(git -C "$GITROOTDIR" config --file .gitmodules --name-only --get-regexp path 2>/dev/null | awk '{print $2}')
-	GITFILES=$(git -C "$GITROOTDIR" ls-files --exclude-standard)
+	SUBS=$(git --no-pager -C "$GITROOTDIR" config --file .gitmodules --name-only --get-regexp path 2>/dev/null | awk '{print $2}')
+	GITFILES=$(git --no-pager -C "$GITROOTDIR" ls-files --exclude-standard)
 	[[ -n $SUBS ]] && GITFILES=$(echo "$GITFILES" | rg -Fxvf  <(print -l -- $SUBS))
 	GITFILES=$({ echo $GITFILES | rg -e $FILT ; echo $GITFILES | rg -ve $FILT})
-	MODIFIED=$(git -C "$GITROOTDIR" -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "^\t.*:" | sed -E 's@^\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort -t ")" -k 1,1 | awk '!seen[$NF]++')
+	MODIFIED=$(git --no-pager -C "$GITROOTDIR" -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "^\t.*:" | sed -E 's@^\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort -t ")" -k 1,1 | awk '!seen[$NF]++')
 	[[ -n $MODIFIED ]] && print -r -- "$MODIFIED"
 	UNMODIFIED=$(rg -Fvxf <(print -r -- "$MODIFIED" | awk '{print $NF}') <(echo $GITFILES) | sed 's/^/    /' | tac)
 	[[ -n $UNMODIFIED ]] && echo "$UNMODIFIED"
@@ -313,7 +313,7 @@ function _search-and-edit-line-git {
 	else
 		local RG_CMD='rg -F --color=always --colors "match:none" --smart-case --field-match-separator :"\0"'
 		CMD=$EDITOR
-		DIR=$(git rev-parse --show-toplevel 2>/dev/null)
+		DIR=$(git --no-pager rev-parse --show-toplevel 2>/dev/null)
 		if [[ -z $DIR ]]; then
 			DIR=$PWD
 			local FILES_CMD='fd -t f -i "$q" | '$RG_CMD' "$q"'
