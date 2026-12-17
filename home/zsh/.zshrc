@@ -25,7 +25,7 @@ zstyle ':vcs_info:*' enable git
 zstyle ':vcs_info:git:*' formats ' %b'
 PROMPT='%F{cyan}%2~%F{red}${vcs_info_msg_0_}%F{3}> %f'
 
-HISTORY_IGNORE="(ls|cd|pwd|exit|whoami|vim * +*|nvim * +*)"
+HISTORY_IGNORE="(ls|cd|pwd|exit|whoami)"
 
 export EDITOR=nvim
 export SUDO_EDITOR=$EDITOR
@@ -274,8 +274,18 @@ function locate-git-repos-and-status {
 	zargs -P 32 -I {} -- $(locate-git-repos) -- _print-git-repo-name-and-status {}
 }
 function _goto-git-repo {
-	local REPORTTIME=-1 FILE
-	FILE=$(locate-git-repos-and-status | sort -r | fzf --exact --no-sort --cycle --ansi --no-mouse --accept-nth 1 | sed "s@^~@$HOME@") && [ -d "$FILE" ] && commandline-execute "cd ${(q)FILE}"
+	local REPORTTIME=-1 KEY DIR
+	local -a out
+	out=("${(@f)$(locate-git-repos-and-status | sort -r | fzf --exact --no-sort --cycle --ansi --no-mouse --accept-nth 1 --expect=ctrl-e)}")
+	DIR=${out[2]/#\~/$HOME}
+	if [[ -d $DIR ]]; then
+		KEY=$out[1]
+		if [[ $KEY == ctrl-e ]]; then
+			zle kill-whole-line && zle -U "$DIR"
+		else
+			commandline-execute "cd ${(q)DIR}"
+		fi
+	fi
 }
 zle -N _goto-git-repo
 bindkey "^G" _goto-git-repo # goto git repo
@@ -299,13 +309,13 @@ function _search-and-edit-line-git {
 	local REPORTTIME=-1
 	local -a out
 	local CMD KEY FILE LINE DIR
-	if [[ $BUFFER == "cd"* ]]; then
+	if [[ $BUFFER == "cd" || $BUFFER == "cd "* ]]; then
 		CMD=cd
 		DIR=$PWD
-		local FILES_CMD='fd -t d -i "$q"'
+		local FILES_CMD='fd -t d -i "$w"'
 		out=("${(@f)$(fzf --ansi --exact --smart-case --cycle --no-sort --no-mouse \
 			--with-shell 'zsh -c' \
-			--bind "start,change:reload:sleep 0.05; q={q}; $FILES_CMD || true" \
+			--bind "start,change:reload:sleep 0.05; q={q}; w=\${\${=q}[1]}; $FILES_CMD || true" \
 			--expect=ctrl-e,enter)}")
 		KEY=${out[1]}
 		FILE=${out[2]}
@@ -316,14 +326,14 @@ function _search-and-edit-line-git {
 		DIR=$(git --no-pager rev-parse --show-toplevel 2>/dev/null)
 		if [[ -z $DIR ]]; then
 			DIR=$PWD
-			local FILES_CMD='fd -t f -i "$q" | '$RG_CMD' "$q"'
+			local FILES_CMD='fd -t f -i "$w" | '$RG_CMD' "$w"'
 		else
-			export GITFILES=$(_ls-files-git-with-status)
-			local FILES_CMD='echo $GITFILES | '$RG_CMD' "$q"'
+			local -x GITFILES=$(_ls-files-git-with-status)
+			local FILES_CMD='echo $GITFILES | '$RG_CMD' "$w"'
 		fi
-		local SEARCH_CMD='cd '"$DIR"'; [[ -n "$q" ]] && '$RG_CMD' --column --line-number --no-heading --sort-files -- "$q"'
-		local RELOAD="sleep 0.05; q={q}; { $FILES_CMD; $SEARCH_CMD } || true"
-		local PREVIEW='FILE='$DIR'/$(echo {1} | awk '\''{print $NF}'\''); [ -z {2} ] && LINE=0 || LINE={2}; '
+		local SEARCH_CMD='cd '${(q)DIR}'; [[ -n "$w" ]] && '$RG_CMD' --column --line-number --no-heading --sort-files -- "$w"'
+		local RELOAD="sleep 0.05; q={q}; w=\${\${=q}[1]}; { $FILES_CMD; $SEARCH_CMD } || true"
+		local PREVIEW='FILE='${(q)DIR}'/$(echo {1} | awk '\''{print $NF}'\''); [ -z {2} ] && LINE=0 || LINE={2}; '
 		command -v bat > /dev/null && PREVIEW=$PREVIEW' bat --color=always $FILE --highlight-line $LINE' || PREVIEW=$PREVIEW' less $FILE'
 		local TR_RESIZE='if (( FZF_LINES > 18 && (FZF_COLUMNS < 5*FZF_LINES || FZF_COLUMNS <= 150) )); then; echo "change-preview-window:up,50%,border-bottom"
 	elif (( FZF_COLUMNS > 150 )); then; echo "change-preview-window:right,50%,border-left";
@@ -343,7 +353,6 @@ function _search-and-edit-line-git {
 		local -a hit; hit=("${(@ps:\t:)out[2]}")
 		FILE=${${hit[1]}##* }
 		LINE=${hit[2]}
-		unset GITFILES
 	fi
 
 	[[ -z $FILE ]] && return
@@ -351,9 +360,7 @@ function _search-and-edit-line-git {
 	if [[ $KEY != enter ]]; then
 		zle kill-whole-line && zle -U "$FILE"
 	else
-		print -s "$CMD $FILE"
-		[[ -n $LINE ]] && LINE="+$LINE"
-		$CMD $FILE $LINE
+		commandline-execute "$CMD ${(q)FILE}${LINE:+ +$LINE}"
 	fi
 }
 zle -N _search-and-edit-line-git
