@@ -194,7 +194,7 @@ _comp_options+=(globdots)
 #command -v fzf > /dev/null && source <(fzf --zsh) # fzf completions on e.g. cd **<tab>
 if [[ $(command -v fzf) ]]; then # zsh 5.10 will support ${command -v fzf}
 	FZF_INIT=$ZCACHE/fzf_init.zsh
-	[[ $(which fzf) -nt $FZF_INIT ]] && fzf --zsh > $FZF_INIT 2>/dev/null
+	[[ ! -e $FZF_INIT || $(which fzf) -nt $FZF_INIT ]] && fzf --zsh > $FZF_INIT 2>/dev/null
 	[[ -s $FZF_INIT ]] && source $FZF_INIT
 	unset FZF_INIT
 fi
@@ -445,7 +445,7 @@ if [[ -f $HOME/.local/bin/micromamba ]]; then
 	export MAMBA_ROOT_PREFIX=$HOME/micromamba
 	MAMBA_HOOK=$ZCACHE/micromamba_hook.zsh
 	unalias micromamba 2>/dev/null
-	if [[ $MAMBA_EXE -nt $MAMBA_HOOK ]]; then
+	if [[ ! -e $MAMBA_HOOK || $MAMBA_EXE -nt $MAMBA_HOOK ]]; then
 		"$MAMBA_EXE" shell hook --shell zsh --root-prefix "$MAMBA_ROOT_PREFIX" > $MAMBA_HOOK 2>/dev/null || rm -f $MAMBA_HOOK
 	fi
 	if [[ -s $MAMBA_HOOK ]]; then
