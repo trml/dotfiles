@@ -1,3 +1,4 @@
+#zmodload zsh/zprof
 ZSH=$HOME/.zsh
 ZCACHE=$ZSH/cache
 [[ ! -d "$ZSH" ]] && mkdir $ZSH
@@ -10,19 +11,18 @@ SAVEHIST=$HISTSIZE
 LOCATE_DB=$HOME/.locate.db
 
 setopt extendedglob nomatch completealiases interactivecomments always_to_end prompt_subst globdots
-setopt extended_history inc_append_history hist_expire_dups_first hist_ignore_dups hist_ignore_all_dups hist_find_no_dups hist_ignore_space hist_save_no_dups hist_reduce_blanks
+setopt extended_history inc_append_history hist_ignore_dups hist_ignore_all_dups hist_find_no_dups hist_ignore_space hist_save_no_dups hist_reduce_blanks
 unsetopt beep notify list_beep flow_control menu_complete
 bindkey -e
-typeset -A key
 bindkey -s " " " "						# replace nbsp (e.g. from alt-space) with space
 bindkey '^[[Z' reverse-menu-complete	# enable shift-tab for completion
 
-_comp_options+=(globdots)
+zmodload zsh/datetime
 
-autoload -Uz vcs_info
+autoload -Uz add-zsh-hook vcs_info
+add-zsh-hook precmd vcs_info
 zstyle ':vcs_info:*' enable git
 zstyle ':vcs_info:git:*' formats ' %b'
-precmd() { vcs_info }
 PROMPT='%F{cyan}%2~%F{red}${vcs_info_msg_0_}%F{3}> %f'
 
 HISTORY_IGNORE="(ls|cd|pwd|exit|whoami|vim * +*|nvim * +*)"
@@ -48,17 +48,18 @@ zshaddhistory()
 }
 
 str_abbrev() {
-	abbr="${1[1,$2]}.."              # abbreviate $1 to to $2 characters,
-	if [ "$#abbr" -ge "$#1" ]; then
-		print "$1"
+	if (( $#1 <= $2 )); then
+		print -r -- "$1"
+	elif (( $2 < 3 )); then
+		print -r -- "${1[1,$2]}"
 	else
-		print "$abbr" # return abbreviated if shorter than original
+		print -r -- "${1[1,$2-2]}.."
 	fi
 }
 
 if [ -n "$SSH_CLIENT" ] || [ -n "$SSH_TTY" ]; then
-	USERSTR=$(str_abbrev "$USER" 9)
-	HOSTSTR=$(str_abbrev "$HOST" 9)
+	USERSTR=$(str_abbrev "$USER" 11)
+	HOSTSTR=$(str_abbrev "$HOST" 11)
 	PROMPT="%F{red}$USERSTR@$HOSTSTR $PROMPT"
 fi
 
@@ -66,20 +67,21 @@ fi
 #export SSH_AUTH_SOCK=
 #fi
 
-if [[ "$XDG_CURRENT_DESKTOP" == *"GNOME" ]]; then
+if [[ "$XDG_CURRENT_DESKTOP" == *GNOME* && -z $ZCACHE/.dconf_done(#qN.mh-24) ]]; then
 	dconf write /org/gnome/desktop/input-sources/xkb-options "['caps:escape', 'nbsp:none']"
 	dconf write /org/gnome/desktop/interface/enable-animations "false"
 	dconf write /org/gnome/desktop/search-provider/disable-external "true"
 	dconf write /org/gnome/SessionManager/logout-prompt "false"
+	touch $ZCACHE/.dconf_done
 fi
 
 function ztrim() { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$@" }
 
 function zstrrep() {
-  local from to
-  from=$(printf %s "$1" | sed 's/[][\.*^$/]/\\&/g')
-  to=$(printf %s "$2" | sed 's/[\&/]/\\&/g')
-  sed "s/$from/$to/g" "${@:3}"
+	local from to
+	from=$(printf %s "$1" | sed 's/[][\.*^$/]/\\&/g')
+	to=$(printf %s "$2" | sed 's/[\&/]/\\&/g')
+	sed "s/$from/$to/g" "${@:3}"
 }
 
 alias reswap='sudo swapoff -a && sudo swapon -a'
@@ -106,7 +108,7 @@ function updatedb()
 function pacfiles()
 {
 	if (( $# > 0 )); then
-		pacman -Qlq "$@" | grep -v '/$' | xargs -r du -h | sort -h
+		pacman -Qlq "$@" | rg -v '/$' | xargs -r du -h | sort -h
 	else
 		echo "error: specify at least one package"
 		return 1
@@ -119,13 +121,13 @@ function locate()
 
 function show_mb()
 {
-	ps -eo size,pid,user,command --sort=-size | \
-		awk '{ printf "%8.1f MB  %s %s %s", $1/1024, $2, $3, substr($0, index($0,$4)) }'
+	ps -eo size,pid,user,command --sort=-size | awk '{ printf "%8.1f MB  %s %s %s", $1/1024, $2, $3, substr($0, index($0,$4)) }'
 }
 
 function show_git_eol()
 {
 	# List all file extensions used in the repo along with file counts per EOL type (lf, crlf, ...), first in working tree (how the editor sees them), then in index (how git sees them)
+	local base eol_parts eol_index entry counts info filename ext sides nums
 	typeset -A entry counts
 	while IFS=$'\t' read -r info filename; do
 		base=${filename:t}
@@ -147,18 +149,72 @@ function show_git_eol()
 	done
 }
 
+function lsdrives() {
+	df -hT -x squashfs -x tmpfs -x devtmpfs -x efivarfs -x overlay -x fuse.gvfsd-fuse
+	local gvfs=${XDG_RUNTIME_DIR:-/run/user/$UID}/gvfs
+	local -a mounts=($gvfs/*(N/))
+	(( $#mounts )) || return 0
+	local d entry size free used pct fstype
+	for d in $mounts; do
+		fstype= size= free= used= pct=
+		for entry in ${(f)"$(gio info -f -a filesystem::type,filesystem::size,filesystem::free "$d" 2>/dev/null)"}; do
+			case $entry in
+				*filesystem::type:*) fstype="${entry##* }" ;;
+				*filesystem::size:*) size="${entry##* }" ;;
+				*filesystem::free:*) free="${entry##* }" ;;
+			esac
+		done
+		[[ -n $fstype ]] && fstype=$(str_abbrev "$fstype" 5)
+		if [[ -n $size && -n $free ]] && (( size > 0 )); then
+			used=$((size-free))
+			pct=$(( (100*used + size - 1) / size ))"%"
+		fi
+		size=${size:+$(numfmt --to=iec $size)}
+		free=${free:+$(numfmt --to=iec $free)}
+		used=${used:+$(numfmt --to=iec $used)}
+		printf '%-13s %5s %5s %5s %5s %4s %s\n' "${${d:t}%%:*}" "${fstype:--}" "${size:--}" "${used:--}" "${free:--}" "${pct:--}" "$d"
+	done
+}
+
 # enable completion
-zstyle ':completion:*' completer _expand _complete _ignored _correct _list _oldlist 
+zstyle ':completion:*' completer _expand _complete _ignored _correct _list _oldlist
 zstyle ':completion:*' completions 1 glob 1 insert-unambiguous 1 rehash 1
 zstyle ':completion::complete:*' use-cache 1 cache-path $ZCACHE
-zstyle :compinstall filename "$HOME/.zshrc"
 autoload -Uz compinit promptinit
-[[ -f /usr/share/fzf/completion.zsh ]] && source /usr/share/fzf/completion.zsh
-compinit -d $ZCACHE/.zcompdump-$ZSH_VERSION
-promptinit
+ZCOMPDUMP=$ZCACHE/.zcompdump-$ZSH_VERSION
+if [[ -n $ZCOMPDUMP(#qN.mh-24) ]]; then
+	compinit -C -d $ZCOMPDUMP
+else
+	compinit -d $ZCOMPDUMP
+	touch $ZCOMPDUMP
+	zcompile $ZCOMPDUMP
+fi
+_comp_options+=(globdots)
+
+#command -v fzf > /dev/null && source <(fzf --zsh) # fzf completions on e.g. cd **<tab>
+if [[ $(command -v fzf) ]]; then # zsh 5.10 will support ${command -v fzf}
+	FZF_INIT=$ZCACHE/fzf_init.zsh
+	[[ $(which fzf) -nt $FZF_INIT ]] && fzf --zsh > $FZF_INIT 2>/dev/null
+	[[ -s $FZF_INIT ]] && source $FZF_INIT
+	unset FZF_INIT
+fi
+
+# promptinit # enable if built-in prompt themes are to be used
 
 autoload -U select-word-style
 select-word-style bash
+
+# tic+toc style timing in zshrc (a la matlab)
+function tic() {
+	typeset -g _TIC_START=$EPOCHREALTIME
+}
+function toc() {
+	if [[ -z $_TIC_START ]]; then
+		print -u2 "toc: timer not started (run 'tic' first)"
+		return 1
+	fi
+	LC_NUMERIC=C printf "%.3f seconds\n" $(( EPOCHREALTIME - _TIC_START ))
+}
 
 ###########################################################
 #### zle functions and shortcuts (history search, etc) ####
@@ -172,6 +228,7 @@ function commandline-execute {
 }
 
 function relativepath {
+	local file ref
 	file="${1:a}"
 	[[ "$#"  == "2" ]] && ref="${2:a}" || ref="${PWD:a}"
 	file=(${(@s:/:)file})
@@ -181,22 +238,22 @@ function relativepath {
 		ref=(${ref[2,-1]})
 	done
 	echo $(repeat ${#ref} printf "../")${(j:/:)file}
-}
+	}
 
 ######### Search for and goto git repository #############
 function _print-git-repo-name-and-status {
 	local REPORTTIME=-1
 	local DIR="$@"
-	[[ $(basename "$DIR") == ".git" ]] && DIR=$(dirname "$DIR")
+	[[ "${DIR:t}" == ".git" ]] && DIR="${DIR:h}"
 	local MOD=$(git -C "$DIR" status --porcelain --untracked-files=no --ignore-submodules=all)
-	local NUM=$(echo $MOD | rg . | wc -l)
+	local NUM=${#${(f)MOD}}
 	local ST=""
 	if [ $NUM -eq 0 ]; then
 		if [ $(git -C "$DIR" log --oneline origin/$(git -C "$DIR" branch --show-current)..HEAD 2>&1 | wc -l) -gt 0 ]; then
 			ST=" (unpushed)"
 			ST="\e[0;33m$ST\e[0m"
 		fi
-	elif [[ -n $(echo "$MOD" | rg ".M") ]]; then
+	elif [[ -n $(echo "$MOD" | rg "^.M") ]]; then
 		ST=" (modified:$NUM)"
 		ST="\e[0;31m$ST\e[0m"
 	elif [[ -n $(echo "$MOD" | rg "^M ") ]]; then
@@ -224,21 +281,17 @@ bindkey "^G" _goto-git-repo # goto git repo
 
 ####### Search-in-files -- search filenames and file contents, open accepted file in editor (at selected line) #######
 function _ls-files-git-with-status {
+	local GITROOTDIR FILT SUBS GITFILES MODIFIED UNMODIFIED
 	GITROOTDIR=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
 	FILT="(^|/)\.?[^\.^/]+($|\.txt$)"
 	SUBS=$(git -C "$GITROOTDIR" config --file .gitmodules --name-only --get-regexp path 2>/dev/null | awk '{print $2}')
 	GITFILES=$(git -C "$GITROOTDIR" ls-files --exclude-standard)
 	[[ -n $SUBS ]] && GITFILES=$(echo "$GITFILES" | rg -Fxvf  <(print -l -- $SUBS))
 	GITFILES=$({ echo $GITFILES | rg -e $FILT ; echo $GITFILES | rg -ve $FILT})
-	git -C "$GITROOTDIR" -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "^\t.*:" | sed -E 's@^\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort -t ")" -k 1,1 | awk '!seen[$NF]++'
-	UNMODIFIED=$(rg -Fvxf <(echo $MODIFIED | awk '{print $NF}') <(echo $GITFILES) | sed 's/^/    /' | tac)
+	MODIFIED=$(git -C "$GITROOTDIR" -c color.status=always status --untracked-files=no --ignore-submodules=all | rg "^\t.*:" | sed -E 's@^\t(.*[0-9]+m)(.*): +(.*)(\x1b.*)@\1(\2)\4  \3@' | sort -t ")" -k 1,1 | awk '!seen[$NF]++')
+	[[ -n $MODIFIED ]] && print -r -- "$MODIFIED"
+	UNMODIFIED=$(rg -Fvxf <(print -r -- "$MODIFIED" | awk '{print $NF}') <(echo $GITFILES) | sed 's/^/    /' | tac)
 	[[ -n $UNMODIFIED ]] && echo "$UNMODIFIED"
-}
-
-function _search-and-edit-file-git {
-	local REPORTTIME=-1
-	FILE=$(_ls-files-git-with-status | fzf --no-sort --exact --cycle | awk -F ':' '{print $NF}' | tr -d ' ') && \
-		[[ -n "$FILE" ]] && commandline-execute "$EDITOR $FILE"
 }
 
 function _search-and-edit-line-git {
@@ -308,9 +361,8 @@ bindkey "^F" _search-and-edit-line-git # search-in-files
 ############## Reverse history search ################
 function _reverse-history-search {
 	local REPORTTIME=-1
-	LINE=$(fc -lnr 0 | fzf --exact --no-sort --bind=ctrl-e:accept) && \
-		zle kill-whole-line && zle -U $LINE
-	}
+	LINE=$(fc -lnr 0 | fzf --exact --no-sort --bind=ctrl-e:accept) && zle kill-whole-line && zle -U $LINE
+}
 zle -N _reverse-history-search
 bindkey "^R" _reverse-history-search # Ctrl-R reverse history search
 
@@ -337,22 +389,83 @@ bindkey "^D" _bash-ctrl-d
 ###################################################################
 
 function _zsh-background-init {
-    /usr/bin/updatedb --require-visibility 0 -o $LOCATE_DB --prune-bind-mounts no
-    locate-git-repos-and-status
+	updatedb
+	locate-git-repos-and-status
 }
 function _zsh-background-init-fork {
-    _zsh-background-init &
+	_zsh-background-init &!
 }
 
 ZCACHE_LAST_BG_INIT=$ZSH/last_bg_init
-[ -f "$ZCACHE_LAST_BG_INIT" ] && LAST_BG_INIT=$(<$ZCACHE_LAST_BG_INIT)
-if [[ -z "$LAST_BG_INIT" || $(date +%s) -gt $(( ${LAST_BG_INIT:-0}+3600 )) ]]; then
-    echo $(date +%s) > $ZCACHE_LAST_BG_INIT
-    _zsh-background-init-fork > /dev/null 2>&1
+[[ -f "$ZCACHE_LAST_BG_INIT" ]] && LAST_BG_INIT=$(<$ZCACHE_LAST_BG_INIT)
+if (( EPOCHSECONDS > ${LAST_BG_INIT:-0} + 3600 )); then
+	print $EPOCHSECONDS > $ZCACHE_LAST_BG_INIT
+	_zsh-background-init-fork > /dev/null 2>&1
 fi
 
-# activate python venv if exists
-[[ -f ~/.venv/bin/activate ]] && source ~/.venv/bin/activate
+###################################################################
+####     add installed frameworks to path (e.g. python)       #####
+###################################################################
 
-# if mojo is installed
-export LD_LIBRARY_PATH=$HOME/.local/lib/mojo${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+# python venv
+if [[ -f $HOME/.venv/bin/activate ]]; then
+	source $HOME/.venv/bin/activate
+elif [[ -f $HOME/.venv/venv/bin/activate ]]; then
+	source $HOME/.venv/venv/bin/activate
+fi
+
+# mojo
+if [[ -d $HOME/.local/lib/mojo ]]; then
+	export LD_LIBRARY_PATH=$HOME/.local/lib/mojo:$LD_LIBRARY_PATH
+fi
+
+# nvm, lazily loaded
+if [[ -d $HOME/.nvm ]]; then
+	export NVM_DIR="$HOME/.nvm"
+	() {
+		local def ver
+		[[ -r $NVM_DIR/alias/default ]] && def=$(<$NVM_DIR/alias/default)
+		ver=($NVM_DIR/versions/node/v${def#v}*(N/nOn[1]))
+		(( $#ver )) || ver=($NVM_DIR/versions/node/*(N/nOn[1]))
+		(( $#ver )) && path=($ver[1]/bin $path)
+	}
+	function nvm {
+		unfunction nvm
+		\. "$NVM_DIR/nvm.sh" --no-use
+		nvm "$@"
+	}
+	[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
+fi
+
+# micromamba
+if [[ -f $HOME/.local/bin/micromamba ]]; then
+	export MAMBA_EXE=$HOME/.local/bin/micromamba
+	export MAMBA_ROOT_PREFIX=$HOME/micromamba
+	MAMBA_HOOK=$ZCACHE/micromamba_hook.zsh
+	unalias micromamba 2>/dev/null
+	if [[ $MAMBA_EXE -nt $MAMBA_HOOK ]]; then
+		"$MAMBA_EXE" shell hook --shell zsh --root-prefix "$MAMBA_ROOT_PREFIX" > $MAMBA_HOOK 2>/dev/null || rm -f $MAMBA_HOOK
+	fi
+	if [[ -s $MAMBA_HOOK ]]; then
+		source $MAMBA_HOOK
+	else
+		alias micromamba=$MAMBA_EXE  # fallback if the hook couldn't be generated
+	fi
+	unset MAMBA_HOOK
+fi
+
+# bun
+if [[ -d $HOME/.bun ]]; then
+	[ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
+	export BUN_INSTALL="$HOME/.bun"
+	export PATH="$BUN_INSTALL/bin:$PATH"
+fi
+
+###################################################################
+####          Other, e.g. machine local settings              #####
+###################################################################
+
+if [[ -f $HOME/.zshrc_local ]]; then
+	source $HOME/.zshrc_local
+fi
+#zprof
