@@ -121,7 +121,7 @@ function locate()
 
 function show_mb()
 {
-	ps -eo size,pid,user,command --sort=-size | awk '{ printf "%8.1f MB  %s %s %s", $1/1024, $2, $3, substr($0, index($0,$4)) }'
+	ps -eo size,pid,user,command --sort=-size | awk '{ printf "%8.1f MB  %s %s %s\n", $1/1024, $2, $3, substr($0, index($0,$4)) }'
 }
 
 function show_git_eol()
